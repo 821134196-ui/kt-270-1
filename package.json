@@ -1,0 +1,20 @@
+{
+  "name": "music-tutor-platform",
+  "private": true,
+  "version": "1.0.0",
+  "description": "乐器私教作业与陪练全栈应用",
+  "workspaces": [
+    "backend/*",
+    "frontend/*"
+  ],
+  "scripts": {
+    "dev:teacher": "npm --prefix frontend/teacher run dev",
+    "dev:student": "npm --prefix frontend/student run dev",
+    "dev:parent": "npm --prefix frontend/parent run dev",
+    "dev:backend": "npm --prefix backend run start:dev",
+    "build:backend": "npm --prefix backend run build",
+    "build:teacher": "npm --prefix frontend/teacher run build",
+    "build:student": "npm --prefix frontend/student run build",
+    "build:parent": "npm --prefix frontend/parent run build"
+  }
+}

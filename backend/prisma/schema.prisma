@@ -1,0 +1,635 @@
+// ============================================================
+// 乐器私教作业与陪练平台 - 数据库 Schema
+// 核心设计要点：
+// 1. 媒体时间轴评论数据模型：Media + Timestamp + Anchor
+// 2. 课时扣减幂等：通过唯一 idempotencyKey + 数据库事务保证
+// 3. 三角色用户体系：TEACHER / STUDENT / PARENT
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// 枚举类型
+// ============================================================
+
+enum UserRole {
+  TEACHER
+  STUDENT
+  PARENT
+  ADMIN
+}
+
+enum RelationType {
+  ONE_ON_ONE
+  CLASS_GROUP
+}
+
+enum AssignmentStatus {
+  DRAFT
+  PUBLISHED
+  IN_PROGRESS
+  SUBMITTED
+  REVIEWED
+  NEEDS_REDO
+  COMPLETED
+}
+
+enum SubmissionStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  SUBMITTED
+  RETURNED
+  ACCEPTED
+}
+
+enum MediaType {
+  AUDIO
+  VIDEO
+  SCORE_IMAGE
+  REFERENCE_AUDIO
+  REFERENCE_VIDEO
+}
+
+enum CommentAnchorType {
+  TIMESTAMP
+  RANGE
+  MEASURE
+  NOTE
+  SECTION
+}
+
+enum LessonPackageStatus {
+  ACTIVE
+  EXPIRED
+  DEPLETED
+}
+
+enum LessonTransactionType {
+  PURCHASE
+  DEDUCTION
+  REFUND
+  ADJUSTMENT
+}
+
+enum MessageType {
+  ASSIGNMENT_CREATED
+  ASSIGNMENT_SUBMITTED
+  COMMENT_ADDED
+  REVIEW_COMPLETED
+  LESSON_LOW
+  LESSON_EXPIRING
+  PRACTICE_REMINDER
+  ACHIEVEMENT
+  SYSTEM
+}
+
+enum InstrumentType {
+  PIANO
+  VIOLIN
+  GUITAR
+  FLUTE
+  ERHU
+  GUZHENG
+  DRUM
+  VOCAL
+  OTHER
+}
+
+enum ExamBoard {
+  ABRSM
+  TRINITY
+  CENTRAL_CONSERVATORY
+  SHANGHAI_CONSERVATORY
+  LOCAL
+  OTHER
+}
+
+enum DifficultyLevel {
+  BEGINNER
+  ELEMENTARY
+  INTERMEDIATE
+  ADVANCED
+  PROFESSIONAL
+}
+
+// ============================================================
+// 用户与身份认证
+// ============================================================
+
+model User {
+  id              String         @id @default(uuid())
+  email           String         @unique
+  phone           String?        @unique
+  passwordHash    String
+  displayName     String
+  avatarUrl       String?
+  role            UserRole
+  instrumentType  InstrumentType?
+  bio             String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  teacherProfile  TeacherProfile?
+  studentProfile  StudentProfile?
+  parentProfile   ParentProfile?
+
+  sentMessages    Message[]      @relation("MessageSender")
+  receivedMessages Message[]     @relation("MessageReceiver")
+
+  @@index([role])
+  @@index([email])
+}
+
+model TeacherProfile {
+  id              String         @id @default(uuid())
+  userId          String         @unique
+  yearsExperience Int?
+  specialties     InstrumentType[]
+  certifications  String[]
+  hourlyRate      Decimal?       @db.Decimal(10, 2)
+  user            User           @relation(fields: [userId], references: [id])
+
+  teacherStudents TeacherStudentRelation[]
+  lessons         Lesson[]
+  assignments     Assignment[]
+  @@index([userId])
+}
+
+model StudentProfile {
+  id              String         @id @default(uuid())
+  userId          String         @unique
+  birthDate       DateTime?
+  gradeLevelId    String?
+  gradeLevel      GradeLevel?    @relation(fields: [gradeLevelId], references: [id])
+  user            User           @relation(fields: [userId], references: [id])
+
+  teacherStudents TeacherStudentRelation[]
+  parentRelations ParentStudentRelation[]
+  submissions     Submission[]
+  practiceLogs    PracticeLog[]
+  lessonAccounts  LessonAccount[]
+  progressRecords ProgressRecord[]
+  @@index([userId])
+  @@index([gradeLevelId])
+}
+
+model ParentProfile {
+  id              String         @id @default(uuid())
+  userId          String         @unique
+  user            User           @relation(fields: [userId], references: [id])
+  children        ParentStudentRelation[]
+  @@index([userId])
+}
+
+// ============================================================
+// 师生关系 / 班级
+// ============================================================
+
+model TeacherStudentRelation {
+  id              String         @id @default(uuid())
+  teacherProfileId String
+  studentProfileId String
+  type            RelationType
+  className       String?
+  instrumentType  InstrumentType
+  currentGradeLevelId String?
+  startDate       DateTime       @default(now())
+  endDate         DateTime?
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+
+  teacher         TeacherProfile @relation(fields: [teacherProfileId], references: [id])
+  student         StudentProfile @relation(fields: [studentProfileId], references: [id])
+  lessons         Lesson[]
+  assignments     Assignment[]
+
+  @@unique([teacherProfileId, studentProfileId, type, className])
+  @@index([teacherProfileId])
+  @@index([studentProfileId])
+}
+
+model ParentStudentRelation {
+  id              String         @id @default(uuid())
+  parentProfileId String
+  studentProfileId String
+  relation        String
+  createdAt       DateTime       @default(now())
+
+  parent          ParentProfile  @relation(fields: [parentProfileId], references: [id])
+  student         StudentProfile @relation(fields: [studentProfileId], references: [id])
+
+  @@unique([parentProfileId, studentProfileId])
+  @@index([parentProfileId])
+}
+
+// ============================================================
+// 曲目库与考级体系
+// ============================================================
+
+model GradeLevel {
+  id              String         @id @default(uuid())
+  examBoard       ExamBoard
+  instrumentType  InstrumentType
+  level           Int
+  displayName     String
+  description     String?
+  createdAt       DateTime       @default(now())
+
+  repertoires     Repertoire[]
+  @@unique([examBoard, instrumentType, level])
+  @@index([examBoard, instrumentType])
+}
+
+model Repertoire {
+  id              String         @id @default(uuid())
+  title           String
+  composer        String?
+  instrumentType  InstrumentType
+  gradeLevelId    String?
+  difficulty      DifficultyLevel
+  durationSeconds Int?
+  timeSignature   String?
+  keySignature    String?
+  description     String?
+  scoreUrl        String?
+  referenceAudioUrl String?
+  referenceVideoUrl String?
+  tags            String[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  gradeLevel      GradeLevel?    @relation(fields: [gradeLevelId], references: [id])
+  assignmentItems AssignmentRepertoire[]
+  progressRecords ProgressRecord[]
+
+  @@index([instrumentType])
+  @@index([gradeLevelId])
+  @@index([difficulty])
+  @@index([title])
+}
+
+// ============================================================
+// 课时与课程 (包含幂等扣减核心设计)
+// ============================================================
+
+model Lesson {
+  id              String         @id @default(uuid())
+  relationId      String
+  title           String
+  scheduledAt     DateTime
+  durationMinutes Int            @default(60)
+  lessonCost      Int            @default(1)
+  status          String         @default("SCHEDULED")
+  notes           String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  relation        TeacherStudentRelation @relation(fields: [relationId], references: [id])
+  deductions      LessonTransaction[]
+
+  @@index([relationId])
+  @@index([scheduledAt])
+}
+
+model LessonAccount {
+  id              String         @id @default(uuid())
+  studentProfileId String
+  totalPurchased  Int            @default(0)
+  totalUsed       Int            @default(0)
+  totalRefunded   Int            @default(0)
+  currentBalance  Int            @default(0)
+  lowBalanceThreshold Int        @default(3)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  student         StudentProfile @relation(fields: [studentProfileId], references: [id])
+  packages        LessonPackage[]
+  transactions    LessonTransaction[]
+
+  @@unique([studentProfileId])
+  @@index([studentProfileId])
+}
+
+model LessonPackage {
+  id              String         @id @default(uuid())
+  accountId       String
+  name            String
+  totalLessons    Int
+  remainingLessons Int
+  price           Decimal        @db.Decimal(10, 2)
+  purchasedAt     DateTime       @default(now())
+  expiresAt       DateTime
+  status          LessonPackageStatus @default(ACTIVE)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  account         LessonAccount  @relation(fields: [accountId], references: [id])
+  transactions    LessonTransaction[]
+
+  @@index([accountId])
+  @@index([status])
+  @@index([expiresAt])
+}
+
+// ============================================================
+// 课时交易记录 - 幂等扣减核心表
+// 关键：idempotencyKey 唯一索引保证同一次请求不会重复扣减
+// ============================================================
+
+model LessonTransaction {
+  id              String         @id @default(uuid())
+  accountId       String
+  packageId       String?
+  lessonId        String?
+  type            LessonTransactionType
+  amount          Int
+  balanceAfter    Int
+  idempotencyKey  String         @unique
+  description     String?
+  operatorId      String?
+  createdAt       DateTime       @default(now())
+
+  account         LessonAccount  @relation(fields: [accountId], references: [id])
+  lessonPackage   LessonPackage? @relation(fields: [packageId], references: [id])
+  lesson          Lesson?        @relation(fields: [lessonId], references: [id])
+
+  @@index([accountId])
+  @@index([type])
+  @@index([idempotencyKey])
+  @@index([createdAt])
+}
+
+// ============================================================
+// 作业模块
+// ============================================================
+
+model Assignment {
+  id              String         @id @default(uuid())
+  title           String
+  description     String?
+  teacherId       String
+  relationId      String
+  status          AssignmentStatus @default(DRAFT)
+  deadline        DateTime
+  difficulty      DifficultyLevel
+  practiceRequirement String
+  repeatSchedule  Json?
+  metronomeConfig Json?
+  tunerConfig     Json?
+  publishedAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  teacher         TeacherProfile @relation(fields: [teacherId], references: [id])
+  relation        TeacherStudentRelation @relation(fields: [relationId], references: [id])
+  repertoires     AssignmentRepertoire[]
+  attachments     AssignmentAttachment[]
+  submissions     Submission[]
+  messages        Message[]
+
+  @@index([teacherId])
+  @@index([relationId])
+  @@index([status])
+  @@index([deadline])
+}
+
+model AssignmentRepertoire {
+  id              String         @id @default(uuid())
+  assignmentId    String
+  repertoireId    String
+  orderIndex      Int            @default(0)
+  practiceNote    String?
+  targetTempoBpm  Int?
+  targetMeasures  String?
+
+  assignment      Assignment     @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  repertoire      Repertoire     @relation(fields: [repertoireId], references: [id])
+
+  @@unique([assignmentId, repertoireId])
+  @@index([assignmentId])
+}
+
+model AssignmentAttachment {
+  id              String         @id @default(uuid())
+  assignmentId    String
+  type            MediaType
+  name            String
+  url             String
+  sizeBytes       Int?
+  createdAt       DateTime       @default(now())
+
+  assignment      Assignment     @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@index([assignmentId])
+}
+
+// ============================================================
+// 作业提交与练习打卡
+// ============================================================
+
+model Submission {
+  id              String         @id @default(uuid())
+  assignmentId    String
+  studentId       String
+  status          SubmissionStatus @default(NOT_STARTED)
+  selfEvaluation  String?
+  selfScore       Int?
+  totalPracticeMinutes Int       @default(0)
+  submittedAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  assignment      Assignment     @relation(fields: [assignmentId], references: [id])
+  student         StudentProfile @relation(fields: [studentId], references: [id])
+  mediaFiles      SubmissionMedia[]
+  reviews         SubmissionReview[]
+  practiceLogs    PracticeLog[]
+  @@unique([assignmentId, studentId])
+  @@index([assignmentId])
+  @@index([studentId])
+  @@index([status])
+}
+
+model SubmissionMedia {
+  id              String         @id @default(uuid())
+  submissionId    String
+  type            MediaType
+  url             String
+  durationSeconds Float?
+  name            String?
+  sizeBytes       Int?
+  metronomeUsed   Boolean?
+  metronomeConfig Json?
+  tunerUsed       Boolean?
+  tunerConfig     Json?
+  createdAt       DateTime       @default(now())
+
+  submission      Submission     @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  comments        MediaComment[]
+  @@index([submissionId])
+}
+
+model PracticeLog {
+  id              String         @id @default(uuid())
+  submissionId    String
+  studentId       String
+  durationMinutes Int
+  metronomeConfig Json?
+  tunerConfig     Json?
+  practiceDate    DateTime       @default(now())
+  notes           String?
+  createdAt       DateTime       @default(now())
+
+  submission      Submission?    @relation(fields: [submissionId], references: [id])
+  student         StudentProfile @relation(fields: [studentId], references: [id])
+  @@index([studentId, practiceDate])
+  @@index([submissionId])
+}
+
+// ============================================================
+// 媒体时间轴评论 - 核心数据模型
+// 设计：Media(媒体) + Timestamp(时间戳) + Anchor(锚点)
+// 支持：单点时间戳、时间范围、小节号、音符位置、段落
+// ============================================================
+
+model SubmissionReview {
+  id              String         @id @default(uuid())
+  submissionId    String
+  teacherId       String
+  overallComment  String
+  needsRedo       Boolean        @default(false)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  scores          RubricScore[]
+  submission      Submission     @relation(fields: [submissionId], references: [id])
+
+  @@unique([submissionId])
+  @@index([teacherId])
+}
+
+// 评分量规：音准/节奏/力度/表现力
+model RubricScore {
+  id              String         @id @default(uuid())
+  reviewId        String
+  category        String
+  score           Int
+  maxScore        Int            @default(100)
+  comment         String?
+
+  review          SubmissionReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@unique([reviewId, category])
+  @@index([reviewId])
+}
+
+// ============================================================
+// 媒体时间轴评论 - 核心模型
+// MediaComment = 媒体文件 + 时间锚点 + 评论内容
+// ============================================================
+
+model MediaComment {
+  id              String         @id @default(uuid())
+  mediaId         String
+  teacherId       String
+  anchorType      CommentAnchorType
+  anchorData      Json
+  timestampSeconds Float?
+  endTimestampSeconds Float?
+  measureNumber   Int?
+  noteIndex       Int?
+  sectionName     String?
+  content         String
+  resolved        Boolean        @default(false)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  media           SubmissionMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+
+  @@index([mediaId])
+  @@index([mediaId, timestampSeconds])
+  @@index([anchorType])
+}
+
+// ============================================================
+// 进度跟踪模块
+// ============================================================
+
+model ProgressRecord {
+  id              String         @id @default(uuid())
+  studentId       String
+  repertoireId    String?
+  gradeLevelId    String?
+  type            String
+  value           Float
+  recordedAt      DateTime       @default(now())
+  metadata        Json?
+
+  student         StudentProfile @relation(fields: [studentId], references: [id])
+  repertoire      Repertoire?    @relation(fields: [repertoireId], references: [id])
+
+  @@index([studentId, type, recordedAt])
+  @@index([studentId, repertoireId])
+}
+
+model WeeklyReport {
+  id              String         @id @default(uuid())
+  studentId       String
+  weekStartDate   DateTime
+  weekEndDate     DateTime
+  totalPracticeMinutes Int       @default(0)
+  assignmentsCompleted Int       @default(0)
+  assignmentsPending Int         @default(0)
+  repertoireMastery Json
+  gradeProgress   Json
+  generatedAt     DateTime       @default(now())
+
+  @@unique([studentId, weekStartDate])
+  @@index([studentId])
+}
+
+// ============================================================
+// 消息与提醒模块
+// ============================================================
+
+model Message {
+  id              String         @id @default(uuid())
+  senderId        String
+  receiverId      String
+  type            MessageType
+  title           String
+  content         String
+  assignmentId    String?
+  isRead          Boolean        @default(false)
+  readAt          DateTime?
+  metadata        Json?
+  createdAt       DateTime       @default(now())
+
+  sender          User           @relation("MessageSender", fields: [senderId], references: [id])
+  receiver        User           @relation("MessageReceiver", fields: [receiverId], references: [id])
+  assignment      Assignment?    @relation(fields: [assignmentId], references: [id])
+
+  @@index([receiverId, isRead])
+  @@index([receiverId, createdAt])
+  @@index([type])
+}
+
+model PracticeReminder {
+  id              String         @id @default(uuid())
+  studentId       String
+  reminderTime    String
+  daysOfWeek      Int[]
+  isEnabled       Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([studentId])
+  @@index([studentId])
+}
